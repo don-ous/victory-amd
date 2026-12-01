@@ -391,6 +391,7 @@ pub fn run(
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
+    quiet_title_watchdog(image.base(), image.info().size_of_image as usize);
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -852,3 +853,74 @@ fn load_ultrawide_mod() {
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
 }
+
+/// Ported from trustno1-coder/VIctory-NVIDIA (v2026.11.30.02). The title's watchdog
+/// thread ends the process when its heartbeat has not changed for 30 one-second ticks, or when a
+/// subsystem's timestamp is older than its limit: it writes `0x4D8BD421` to address 0 (`+0x23cf683`,
+/// a crash). A long stall that recovers (shader builds, stream-in) is not a hang. Bit 0 of the byte
+/// at `+0x71b6340` is the watchdog's quit flag (trustno1-coder/VIctory-NVIDIA#1428), set every half
+/// second; the subsystem branch does not read it, so both conditional jumps into the trap (`jae` at
+/// +0x2215bdc, the count's `je` at +0x2215c70) are made no-ops. Only when the trap's bytes are where
+/// they are in the image this was read from. `VICTORY_TITLE_WATCHDOG=1`: all left alone.
+#[cfg(windows)]
+fn quiet_title_watchdog(base: usize, size: usize) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualProtect(at: *mut std::ffi::c_void, len: usize, protect: u32, old: *mut u32) -> i32;
+    }
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    const TRAP: usize = 0x23cf683;
+    const TRAP_BYTES: [u8; 11] = [0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d];
+    const QUIT: usize = 0x71b6340;
+    if std::env::var_os("VICTORY_TITLE_WATCHDOG").is_some_and(|v| v == "1") {
+        return;
+    }
+    if TRAP + TRAP_BYTES.len() > size || QUIT >= size {
+        return;
+    }
+    // SAFETY: inside the mapped image (checked above); code is readable.
+    let found = unsafe { std::slice::from_raw_parts((base + TRAP) as *const u8, TRAP_BYTES.len()) };
+    if found != TRAP_BYTES {
+        eprintln!("VIctory: the title's watchdog was not found where it is in the image this was made for: left alone");
+        return;
+    }
+    for (rva, expected) in [(0x2215bdc_usize, [0x73_u8, 0x2e]), (0x2215c70, [0x74, 0x04])] {
+        if rva + 2 > size {
+            continue;
+        }
+        let at = (base + rva) as *mut u8;
+        // SAFETY: two bytes of the mapped image's code, inside its size (checked above).
+        let now = unsafe { [at.read(), at.add(1).read()] };
+        if now != expected {
+            eprintln!("VIctory: the title's watchdog jump at +{rva:#x} is not the expected one: left alone");
+            continue;
+        }
+        let mut old = 0u32;
+        // SAFETY: the same two bytes; their protection is put back after the write.
+        unsafe {
+            if VirtualProtect(at.cast(), 2, PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                at.write_volatile(0x90);
+                at.add(1).write_volatile(0x90);
+                let mut back = 0u32;
+                VirtualProtect(at.cast(), 2, old, &mut back);
+                eprintln!("VIctory: the title's watchdog jump at +{rva:#x} into the trap is now a no-op");
+            }
+        }
+    }
+    let flag = base + QUIT;
+    let started = std::thread::Builder::new().name("victory-watchdog-off".to_owned()).spawn(move || {
+        loop {
+            // SAFETY: a byte of the image's writable data (the flag the watchdog reads), checked above.
+            let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
+            byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+    match started {
+        Ok(_) => eprintln!("VIctory: the title's 30 s watchdog is told to quit, so a long stall is not ended as a crash"),
+        Err(error) => eprintln!("VIctory: the title's watchdog could not be told to quit: {error}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn quiet_title_watchdog(_: usize, _: usize) {}
