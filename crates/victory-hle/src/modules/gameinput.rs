@@ -1391,6 +1391,13 @@ pub(crate) fn module() -> HleModule {
 }
 
 /// Host input: XInput pads, the keyboard while our process has focus.
+/// PlayStation pads (DualShock 4, DualSense, DualSense Edge) read over HID, since XInput lists none
+/// of them without a remapper. The reader is trustno1-coder/VIctory-NVIDIA's (v2026.11.30.02). The
+/// first Sony pad stands in for pad 1 while XInput has none there (`VICTORY_DUALSENSE=0`: not read).
+// Its rumble and multi-pad slots are not wired up yet.
+#[allow(dead_code)]
+mod playstation;
+
 #[cfg(windows)]
 mod host {
     use std::time::{Duration, Instant};
@@ -1498,16 +1505,31 @@ mod host {
         }
     }
 
+    /// The first PlayStation pad that has reported, with the scripted keys' buttons: pad 1 while
+    /// XInput has none there (see `playstation`).
+    fn sony_pad() -> Option<PadState> {
+        if super::playstation::mode() == super::playstation::Mode::Off {
+            return None;
+        }
+        let (_, mut pad) = super::playstation::pads().into_iter().next()?;
+        for vk in scripted() {
+            if let Some(&(_, button)) = super::FALLBACK_BUTTONS.iter().find(|(key, _)| *key == vk) {
+                pad.buttons |= button;
+            }
+        }
+        Some(pad)
+    }
+
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
-                return None;
+                return if slot == 0 { sony_pad() } else { None };
             }
             let mut state = XINPUT_STATE::default();
             // SAFETY: room for the state.
             if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
                 self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
-                return None;
+                return if slot == 0 { sony_pad() } else { None };
             }
             self.empty_until[slot] = None;
             #[allow(unused_mut)]
