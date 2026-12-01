@@ -861,7 +861,7 @@ fn load_ultrawide_mod() {
 /// at `+0x71b6340` is the watchdog's quit flag (trustno1-coder/VIctory-NVIDIA#1428), set every half
 /// second; the subsystem branch does not read it, so both conditional jumps into the trap (`jae` at
 /// +0x2215bdc, the count's `je` at +0x2215c70) are made no-ops. Only when the trap's bytes are where
-/// they are in the image this was read from. `VICTORY_TITLE_WATCHDOG=1`: all left alone.
+/// they are in the image this was read from. Off by default: `VICTORY_QUIET_WATCHDOG=1` turns it on.
 #[cfg(windows)]
 fn quiet_title_watchdog(base: usize, size: usize) {
     #[link(name = "kernel32")]
@@ -872,7 +872,7 @@ fn quiet_title_watchdog(base: usize, size: usize) {
     const TRAP: usize = 0x23cf683;
     const TRAP_BYTES: [u8; 11] = [0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d];
     const QUIT: usize = 0x71b6340;
-    if std::env::var_os("VICTORY_TITLE_WATCHDOG").is_some_and(|v| v == "1") {
+    if !std::env::var_os("VICTORY_QUIET_WATCHDOG").is_some_and(|v| v == "1") {
         return;
     }
     if TRAP + TRAP_BYTES.len() > size || QUIT >= size {
