@@ -35,6 +35,8 @@ mod writer;
 
 const SHADERS: &str = "known-shaders.bin";
 const PIPELINES: &str = "known-pipelines.bin";
+/// The keys earlier runs drew with (`library`'s list).
+const EARLY: &str = "early-pipelines.txt";
 /// Compiler crashes and hangs recorded by `victory warm` and the runtime guard.
 pub const WARM_BAD_FILE: &str = "warm-bad.txt";
 /// Stages by their number in the files.
@@ -232,6 +234,91 @@ fn walk_pipelines(dir: &Path, mut f: impl FnMut(usize, &[u8])) -> u64 {
         (at, n) = (at + 4 + size, n + 1);
     }
     at as u64
+}
+
+/// Whether `dir` holds a pipeline book.
+pub fn is_book(dir: &Path) -> bool {
+    dir.join(PIPELINES).is_file()
+}
+
+/// What [`import`] added.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Imported {
+    pub shaders: usize,
+    pub pipelines: usize,
+    pub early: usize,
+}
+
+/// Adds to the book in `dir` what the book in `from` (another install's
+/// `cache/pipelines`) has and it does not: shaders, pipelines, and the keys
+/// of the early list. Both hold the title's own records, so another build's
+/// book means the same here; its pipelines are then made like the others.
+/// Not while a run writes the book in `dir`.
+pub fn import(dir: &Path, from: &Path) -> std::io::Result<Imported> {
+    std::fs::create_dir_all(dir)?;
+    let mut shaders = HashSet::new();
+    let mut keys = HashSet::new();
+    let ends = [
+        walk_shaders(dir, |_, hash, _, _| {
+            shaders.insert(hash);
+        }),
+        walk_pipelines(dir, |_, entry| keys.extend(entry.first_chunk::<16>().copied())),
+    ];
+    // A torn end is cut off first, as the book does, so what is added
+    // follows whole records.
+    for (file, end) in [SHADERS, PIPELINES].iter().zip(ends) {
+        let path = dir.join(file);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > end) {
+            std::fs::OpenOptions::new().write(true).open(&path)?.set_len(end)?;
+        }
+    }
+    let mut done = Imported::default();
+    let mut new = [Vec::new(), Vec::new()];
+    let source = std::fs::read(from.join(SHADERS)).unwrap_or_default();
+    walk_shaders(from, |_, hash, at, size| {
+        let (at, size) = (at as usize, size as usize);
+        if let Some(record) = source.get(at - 37..at + size)
+            && shaders.insert(hash)
+        {
+            new[0].extend_from_slice(record);
+            done.shaders += 1;
+        }
+    });
+    walk_pipelines(from, |_, entry| {
+        if let Some(&key) = entry.first_chunk::<16>()
+            && keys.insert(key)
+        {
+            new[1].extend((entry.len() as u32).to_le_bytes());
+            new[1].extend_from_slice(entry);
+            done.pipelines += 1;
+        }
+    });
+    // Shaders first: a pipeline is never written before its shaders.
+    for (file, mut bytes) in [SHADERS, PIPELINES].into_iter().zip(new) {
+        if !bytes.is_empty() {
+            let out = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(file))?;
+            append_bytes(out, &mut bytes)?;
+        }
+    }
+    let early = std::fs::read_to_string(dir.join(EARLY)).unwrap_or_default();
+    let theirs = std::fs::read_to_string(from.join(EARLY)).unwrap_or_default();
+    let mut listed: HashSet<&str> = early.lines().filter(|l| !l.is_empty()).collect();
+    let mut more = String::new();
+    for key in theirs.lines().map(str::trim) {
+        if is_hex(key, 32) && listed.insert(key) {
+            more.push_str(key);
+            more.push('\n');
+            done.early += 1;
+        }
+    }
+    if !more.is_empty() {
+        if !early.is_empty() && !early.ends_with('\n') {
+            more.insert(0, '\n');
+        }
+        let mut out = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(EARLY))?;
+        out.write_all(more.as_bytes())?;
+    }
+    Ok(done)
 }
 
 /// How many pipelines are known in `dir`.

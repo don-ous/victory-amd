@@ -142,6 +142,13 @@ enum Command {
         /// Only the pipelines earlier runs drew with.
         #[arg(long)]
         used: bool,
+        /// First add what another install's pipeline book has and this one
+        /// does not (its folder, or its `cache\pipelines`): switching builds
+        /// or forks keeps every pipeline met there, and they are made here
+        /// like the others. Not while the game runs. With `--limit 0`, only
+        /// the import.
+        #[arg(long, value_name = "FOLDER")]
+        import: Option<PathBuf>,
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
@@ -242,7 +249,7 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list } => translate::precompile(paths, jobs, list),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, import, these } => warm::run(jobs, limit, again, used, import, these),
         Command::Run {
             exe,
             unimplemented,

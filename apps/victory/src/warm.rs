@@ -26,6 +26,25 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// `--import`: another install's folder or its `cache\pipelines`.
+fn import_book(dir: &Path, from: &Path) -> Result<()> {
+    let from = [from.to_path_buf(), from.join("cache").join("pipelines")]
+        .into_iter()
+        .find(|d| known::is_book(d))
+        .with_context(|| format!("no pipeline book (known-pipelines.bin) in {} or its cache/pipelines", from.display()))?;
+    let same = |d: &Path| std::fs::canonicalize(d).ok();
+    anyhow::ensure!(same(&from) != same(dir), "{} is this install's own pipeline book", from.display());
+    let added = known::import(dir, &from).with_context(|| format!("importing {}", from.display()))?;
+    println!(
+        "imported from {}: {} pipelines, {} shaders, {} keys drawn with",
+        from.display(),
+        added.pipelines,
+        added.shaders,
+        added.early
+    );
+    Ok(())
+}
+
 fn select_pipelines(
     keys: &[String],
     done: &HashSet<&str>,
@@ -49,10 +68,20 @@ fn select_pipelines(
     all
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(
+    jobs: Option<usize>,
+    limit: Option<usize>,
+    again: bool,
+    used: bool,
+    import: Option<PathBuf>,
+    these: Option<String>,
+) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
+    }
+    if let Some(from) = import {
+        import_book(&dir, &from)?;
     }
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
